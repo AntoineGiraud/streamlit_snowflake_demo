@@ -67,7 +67,7 @@ with col1:
     # --- Graph par schéma
     df_schema = (
         df.group_by("TABLE_SCHEMA")
-        .agg([pl.count().alias("nb_tables"), pl.sum("ROW_COUNT").alias("rows"), pl.sum("BYTES").alias("bytes")])
+        .agg([pl.len().alias("nb_tables"), pl.sum("ROW_COUNT").alias("rows"), pl.sum("BYTES").alias("bytes")])
         .sort("nb_tables", descending=False)
         .to_pandas()
     )
