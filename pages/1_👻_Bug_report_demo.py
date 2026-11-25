@@ -1,3 +1,5 @@
+import re
+
 import streamlit as st
 from streamlit.connections import SnowflakeConnection
 from typing import Dict
@@ -13,11 +15,14 @@ cnx = st.connection("snowflake")
 session = cnx.session()
 
 
+# Schéma déjà déployé en VARCHAR(25) (email coupé / INSERT refusé) -> à exécuter une fois à la main:
+#   ALTER TABLE BUG_REPORT_DATA MODIFY COLUMN AUTHOR SET DATA TYPE VARCHAR(255);
+#   -- ou, sans garder les rapports saisis: DROP TABLE IF EXISTS BUG_REPORT_DATA;
 def init_table(_session):
     """Create and populate the table if it doesn't exist"""
     create_query = """
     CREATE TABLE IF NOT EXISTS BUG_REPORT_DATA (
-        AUTHOR VARCHAR(25),
+        AUTHOR VARCHAR(255),
         BUG_TYPE VARCHAR(25),
         COMMENT VARCHAR(100),
         DATE DATE,
@@ -64,11 +69,24 @@ def add_row_to_db(cnx: SnowflakeConnection, row: Dict):
     cnx.cursor().execute(sql, params)
 
 
+EMAIL_RE = re.compile(r"[^@\s]+@[^@\s]+\.[^@\s]{2,}")
+
+
+def email_error(value: str) -> str | None:
+    """Message d'erreur si l'email est invalide, sinon None."""
+    email = value.strip()
+    if not EMAIL_RE.fullmatch(email):
+        return "Une adresse email est requise, par exemple `prenom.nom@exemple.com`."
+    if len(email) > 255:
+        return "Cette adresse email est trop longue (255 caractères maximum)."
+    return None
+
+
 form = st.form(key="annotation", clear_on_submit=True)
 
 with form:
     cols = st.columns((1, 1))
-    author = cols[0].text_input("Report author:")
+    author = cols[0].text_input("Report author: svp un email")
     bug_type = cols[1].selectbox("Bug type:", ["Front-end", "Back-end", "Data related", "404"], index=2)
     comment = st.text_area("Comment:")
     cols = st.columns(2)
@@ -77,21 +95,25 @@ with form:
     submitted = st.form_submit_button(label="Submit")
 
 if submitted:
-    try:
-        add_row_to_db(
-            cnx,
-            {
-                "author": author,
-                "bug_type": bug_type,
-                "comment": comment,
-                "date": str(date),
-                "bug_severity": bug_severity,
-            },
-        )
-        st.success("Thanks! Your bug was recorded in the database.")
-        st.balloons()
-    except Exception as e:
-        st.error(f"An error occurred: {e}")
+    if (error := email_error(author)) is not None:
+        # `clear_on_submit` vide le champ même sur refus: la valeur rejetée est reprise dans le message
+        st.error(f"🔴 `{author.strip() or 'champ vide'}` n'est pas un email valide. {error}")
+    else:
+        try:
+            add_row_to_db(
+                cnx,
+                {
+                    "author": author.strip(),
+                    "bug_type": bug_type,
+                    "comment": comment,
+                    "date": str(date),
+                    "bug_severity": bug_severity,
+                },
+            )
+            st.success("Thanks! Your bug was recorded in the database.")
+            st.balloons()
+        except Exception as e:
+            st.error(f"An error occurred: {e}")
 
 expander = st.expander("See 100 most recent records")
 with expander:
