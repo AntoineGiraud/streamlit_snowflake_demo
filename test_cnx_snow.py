@@ -2,6 +2,8 @@ import polars as pl
 import snowflake.connector
 import toml
 
+from snow_tables import TABLES_QUERY
+
 # Load Snowflake connection details from snow.toml
 config = toml.load(".streamlit/secrets.toml")["connections"]["snowflake"]
 
@@ -12,25 +14,20 @@ conn = snowflake.connector.connect(
     database=config["database"],
     schema=config["schema"],
     user=config["user"],
-    private_key_file=config["private_key_file"],
+    **{"password": config["password"]} if "password" in config else {"private_key_file": config["private_key_file"]},
+    **({"role": config["role"]} if "role" in config else {}),
 )
 session = conn.cursor()
 
-# Execute SQL query to list tables in the current schema
-query = """-- list tables
-    select table_schema, table_name, table_type, row_count, bytes, created, last_ddl_by, table_owner, comment
-    from bikeshare.information_schema.tables
-    where table_schema not ilike 'information_schema'
-    order by 1,2
-"""
-session.execute(query)
+# Tables & vues de TOUTES les bases du compte (information_schema reste borné à la DB du contexte)
+session.execute(TABLES_QUERY)
 
 # Récupérer les noms de colonnes automatiquement
 columns = [desc[0] for desc in session.description]
 rows = session.fetchall()
 
 # Créer le DataFrame Polars
-df = pl.DataFrame(rows, schema=columns)
+df = pl.DataFrame(rows, schema=columns, orient="row")
 print(f"{df=}")
 
 # Close the cursor and connection

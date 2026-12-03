@@ -2,34 +2,14 @@ import streamlit as st
 import polars as pl
 import plotly.express as px
 
+from snow_tables import get_tables
+
 st.set_page_config(page_title="Démos avec Snowflake", page_icon="🧰", layout="wide")
 st.title("🧰 Démos avec Snowflake")
 
-session = st.connection("snowflake").session()
+conn = st.connection("snowflake")
 
-
-@st.cache_data(ttl=60 * 3)  # cache pour 3 minutes
-def get_tables(_session) -> pl.DataFrame:
-    """Get list of tables in a given Snowflake database"""
-    query = """-- list tables
-        select table_catalog, table_schema, table_name, table_type,
-               row_count, bytes, created, last_ddl, last_altered,
-               last_ddl_by, table_owner, comment
-        from information_schema.tables
-        where table_schema not ilike 'information_schema'
-        order by 1,2
-    """
-    df = pl.from_pandas(_session.sql(query).to_pandas())
-    df = df.with_columns(
-        [
-            (pl.col("BYTES") / 1024**2).alias("BYTES_MB"),
-            (pl.col("BYTES") / 1024**3).alias("BYTES_GB"),
-        ]
-    )
-    return df
-
-
-df = get_tables(session)
+df = get_tables(conn)
 
 
 def human_size_format(bytes: int) -> str:
@@ -49,11 +29,12 @@ def human_nb_format(num: int) -> str:
 
 
 # ------ KPI / Big ass numbers ------
-col1, col2, col3, col4 = st.columns(4)
+col1, col2, col3, col4, col5 = st.columns(5)
 col1.metric("Tables + Vues", df.height)
 col2.metric("Vues", df.filter(pl.col("TABLE_TYPE") == "VIEW").height)
-col3.metric("Total Rows", human_nb_format(int(df["ROW_COUNT"].sum())))
-col4.metric("Total Size", human_size_format(int(df["BYTES"].sum())))
+col3.metric("Bases", df["TABLE_CATALOG"].n_unique())
+col4.metric("Total Rows", human_nb_format(int(df["ROW_COUNT"].sum())))
+col5.metric("Total Size", human_size_format(int(df["BYTES"].sum())))
 
 # ------ df des tables ------
 expander = st.expander(f"See {df.height} Snowflake tables")
@@ -66,8 +47,10 @@ col1, col2 = st.columns(2)
 with col1:
     # --- Graph par schéma
     df_schema = (
-        df.group_by("TABLE_SCHEMA")
+        df.group_by(["TABLE_CATALOG", "TABLE_SCHEMA"])
         .agg([pl.len().alias("nb_tables"), pl.sum("ROW_COUNT").alias("rows"), pl.sum("BYTES").alias("bytes")])
+        # un schéma peut exister dans plusieurs bases (BRONZE partout) : libellé qualifié par la base
+        .with_columns((pl.col("TABLE_CATALOG") + "." + pl.col("TABLE_SCHEMA")).alias("DB_SCHEMA"))
         .sort("nb_tables", descending=False)
         .to_pandas()
     )
@@ -75,7 +58,7 @@ with col1:
     fig_schema = px.bar(
         df_schema,
         x="nb_tables",
-        y="TABLE_SCHEMA",
+        y="DB_SCHEMA",
         hover_data={"rows": ":,d", "bytes": ":,d"},
         title="Nb tables par schéma",
         orientation="h",
@@ -98,7 +81,7 @@ with col2:
     fig_tables = px.bar(
         tables_pd,
         x="ROW_COUNT",
-        y="TABLE_NAME",
+        y="FULL_NAME",  # le seul identifiant unique une fois multi-bases
         hover_data={"BYTES": ":,d"},
         title="Top 30 tables par nombre de lignes",
         orientation="h",
